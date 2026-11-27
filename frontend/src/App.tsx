@@ -1,0 +1,40 @@
+
+import { Navigate, Route, Routes } from 'react-router-dom'
+
+import Login from './pages/auth/Login'
+import Register from './pages/auth/Register'
+import ForgotPassword from './pages/auth/ForgotPassword'
+import ResetPassword from './pages/auth/ResetPassword'
+import Dashboard from './pages/Dashboard'
+
+import ProtectedRoute from './components/auth/ProtectedRoute'
+import { useAuth } from './contexts/AuthContext'
+
+function HomeRedirect() {
+  const { user, loading } = useAuth()
+
+  if (loading) {
+    return <div className="p-10 text-center">Loading...</div>
+  }
+
+  return <Navigate to={user ? '/dashboard' : '/login'} replace />
+}
+
+export default function App() {
+  return (
+    <Routes>
+      <Route path="/" element={<HomeRedirect />} />
+
+      <Route path="/login" element={<Login />} />
+      <Route path="/register" element={<Register />} />
+      <Route path="/forgot-password" element={<ForgotPassword />} />
+      <Route path="/reset-password" element={<ResetPassword />} />
+
+      <Route element={<ProtectedRoute />}>
+        <Route path="/dashboard" element={<Dashboard />} />
+      </Route>
+
+      <Route path="*" element={<Navigate to="/" replace />} />
+    </Routes>
+  )
+}

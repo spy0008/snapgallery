@@ -1,0 +1,326 @@
+
+import { Hono } from 'hono'
+import { z } from 'zod'
+import type { AppEnv } from '../../types/env'
+import { authMiddleware } from '../../middleware/auth'
+import { createUserSupabase } from '../../lib/supabase'
+import { successResponse, errorResponse } from '../../utils/response'
+
+const galleries = new Hono<AppEnv>()
+
+galleries.use('*', authMiddleware)
+
+const galleryFields =
+  'id, photographer_id, title, description, status, allow_downloads, expires_at, cover_image_path, created_at, updated_at'
+
+// Generate a cryptographically random sharing token.
+function generateShareToken() {
+  const bytes = crypto.getRandomValues(new Uint8Array(32))
+
+  let binary = ''
+  for (const byte of bytes) {
+    binary += String.fromCharCode(byte)
+  }
+
+  return btoa(binary)
+    .replace(/\+/g, '-')
+    .replace(/\//g, '_')
+    .replace(/=+$/, '')
+}
+
+// Store only the SHA-256 hash of the sharing token.
+async function hashToken(token: string) {
+  const encoded = new TextEncoder().encode(token)
+  const hash = await crypto.subtle.digest('SHA-256', encoded)
+
+  return Array.from(new Uint8Array(hash))
+    .map((byte) => byte.toString(16).padStart(2, '0'))
+    .join('')
+}
+
+const createGallerySchema = z.object({
+  title: z.string().trim().min(2).max(150),
+  description: z.string().max(2000).nullable().optional(),
+  allowDownloads: z.boolean().optional(),
+  expiresAt: z.string().datetime().nullable().optional(),
+}).strict()
+
+const updateGallerySchema = z.object({
+  title: z.string().trim().min(2).max(150).optional(),
+  description: z.string().max(2000).nullable().optional(),
+  allowDownloads: z.boolean().optional(),
+  expiresAt: z.string().datetime().nullable().optional(),
+  status: z.enum(['draft', 'active', 'archived']).optional(),
+}).strict().refine(
+  (data) => Object.keys(data).length > 0,
+  { message: 'At least one field is required' }
+)
+
+// POST /api/galleries
+galleries.post('/', async (c) => {
+  const body = await c.req.json().catch(() => null)
+  const validation = createGallerySchema.safeParse(body)
+
+  if (!validation.success) {
+    return errorResponse(
+      c,
+      'VALIDATION_ERROR',
+      'Please provide valid gallery details',
+      422
+    )
+  }
+
+  const shareToken = generateShareToken()
+  const shareTokenHash = await hashToken(shareToken)
+
+  const supabase = createUserSupabase(
+    c.env,
+    c.get('accessToken')
+  )
+
+  const { data, error } = await supabase
+    .from('galleries')
+    .insert({
+      photographer_id: c.get('userId'),
+      title: validation.data.title,
+      description: validation.data.description ?? null,
+      allow_downloads: validation.data.allowDownloads ?? true,
+      expires_at: validation.data.expiresAt ?? null,
+      share_token_hash: shareTokenHash,
+    })
+    .select(galleryFields)
+    .single()
+
+  if (error || !data) {
+    console.error('Gallery creation failed:', error)
+
+    return errorResponse(
+      c,
+      'GALLERY_CREATE_FAILED',
+      'Unable to create gallery',
+      500
+    )
+  }
+
+  return successResponse(
+    c,
+    {
+      gallery: data,
+      shareToken,
+    },
+    'Gallery created successfully',
+    201
+  )
+})
+
+// GET /api/galleries
+galleries.get('/', async (c) => {
+  const limitValue = Number(c.req.query('limit') ?? 20)
+  const offsetValue = Number(c.req.query('offset') ?? 0)
+
+  const limit = Number.isInteger(limitValue)
+    ? Math.min(Math.max(limitValue, 1), 50)
+    : 20
+
+  const offset = Number.isInteger(offsetValue)
+    ? Math.max(offsetValue, 0)
+    : 0
+
+  const supabase = createUserSupabase(
+    c.env,
+    c.get('accessToken')
+  )
+
+  const { data, error, count } = await supabase
+    .from('galleries')
+    .select(galleryFields, { count: 'exact' })
+    .eq('photographer_id', c.get('userId'))
+    .order('created_at', { ascending: false })
+    .range(offset, offset + limit - 1)
+
+  if (error) {
+    console.error('Gallery listing failed:', error)
+
+    return errorResponse(
+      c,
+      'GALLERY_LIST_FAILED',
+      'Unable to retrieve galleries',
+      500
+    )
+  }
+
+  return successResponse(
+    c,
+    {
+      galleries: data ?? [],
+      pagination: {
+        total: count ?? 0,
+        limit,
+        offset,
+      },
+    },
+    'Galleries retrieved successfully'
+  )
+})
+
+// GET /api/galleries/:id
+galleries.get('/:id', async (c) => {
+  const id = z.string().uuid().safeParse(c.req.param('id'))
+
+  if (!id.success) {
+    return errorResponse(c, 'INVALID_ID', 'Invalid gallery ID', 400)
+  }
+
+  const supabase = createUserSupabase(
+    c.env,
+    c.get('accessToken')
+  )
+
+  const { data, error } = await supabase
+    .from('galleries')
+    .select(galleryFields)
+    .eq('id', id.data)
+    .eq('photographer_id', c.get('userId'))
+    .maybeSingle()
+
+  if (error) {
+    return errorResponse(
+      c,
+      'GALLERY_FETCH_FAILED',
+      'Unable to retrieve gallery',
+      500
+    )
+  }
+
+  if (!data) {
+    return errorResponse(
+      c,
+      'GALLERY_NOT_FOUND',
+      'Gallery not found',
+      404
+    )
+  }
+
+  return successResponse(c, data, 'Gallery retrieved successfully')
+})
+
+// PATCH /api/galleries/:id
+galleries.patch('/:id', async (c) => {
+  const id = z.string().uuid().safeParse(c.req.param('id'))
+
+  if (!id.success) {
+    return errorResponse(c, 'INVALID_ID', 'Invalid gallery ID', 400)
+  }
+
+  const body = await c.req.json().catch(() => null)
+  const validation = updateGallerySchema.safeParse(body)
+
+  if (!validation.success) {
+    return errorResponse(
+      c,
+      'VALIDATION_ERROR',
+      'Please provide valid gallery details',
+      422
+    )
+  }
+
+  const input = validation.data
+  const updates: Record<string, unknown> = {}
+
+  if (input.title !== undefined) updates.title = input.title
+  if (input.description !== undefined) updates.description = input.description
+  if (input.allowDownloads !== undefined) {
+    updates.allow_downloads = input.allowDownloads
+  }
+  if (input.expiresAt !== undefined) {
+    updates.expires_at = input.expiresAt
+  }
+  if (input.status !== undefined) updates.status = input.status
+
+  updates.updated_at = new Date().toISOString()
+
+  const supabase = createUserSupabase(
+    c.env,
+    c.get('accessToken')
+  )
+
+  const { data, error } = await supabase
+    .from('galleries')
+    .update(updates)
+    .eq('id', id.data)
+    .eq('photographer_id', c.get('userId'))
+    .select(galleryFields)
+    .maybeSingle()
+
+  if (error) {
+    console.error('Gallery update failed:', error)
+
+    return errorResponse(
+      c,
+      'GALLERY_UPDATE_FAILED',
+      'Unable to update gallery',
+      500
+    )
+  }
+
+  if (!data) {
+    return errorResponse(
+      c,
+      'GALLERY_NOT_FOUND',
+      'Gallery not found',
+      404
+    )
+  }
+
+  return successResponse(c, data, 'Gallery updated successfully')
+})
+
+// DELETE /api/galleries/:id
+galleries.delete('/:id', async (c) => {
+  const id = z.string().uuid().safeParse(c.req.param('id'))
+
+  if (!id.success) {
+    return errorResponse(c, 'INVALID_ID', 'Invalid gallery ID', 400)
+  }
+
+  const supabase = createUserSupabase(
+    c.env,
+    c.get('accessToken')
+  )
+
+  const { data, error } = await supabase
+    .from('galleries')
+    .delete()
+    .eq('id', id.data)
+    .eq('photographer_id', c.get('userId'))
+    .select('id')
+    .maybeSingle()
+
+  if (error) {
+    console.error('Gallery deletion failed:', error)
+
+    return errorResponse(
+      c,
+      'GALLERY_DELETE_FAILED',
+      'Unable to delete gallery',
+      500
+    )
+  }
+
+  if (!data) {
+    return errorResponse(
+      c,
+      'GALLERY_NOT_FOUND',
+      'Gallery not found',
+      404
+    )
+  }
+
+  return successResponse(
+    c,
+    { id: data.id },
+    'Gallery deleted successfully'
+  )
+})
+
+export default galleries
