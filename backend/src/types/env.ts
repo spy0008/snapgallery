@@ -13,5 +13,6 @@ export type AppEnv = {
     userId: string
     accessToken: string
     user: User
+    clientGalleryId: string
   }
 }

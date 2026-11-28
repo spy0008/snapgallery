@@ -6,6 +6,8 @@ import { errorResponse } from './utils/response'
 import auth from './routes/auth'
 import profile from './routes/profile'
 import galleries from './routes/galleries'
+import client from './routes/client'
+import media from './routes/media'
 import health from './routes/health'
 import type { AppEnv } from './types/env'
 import { validateEnv } from './config/env'
@@ -51,6 +53,8 @@ app.route('/api/health', health)
 app.route('/api/auth', auth)
 app.route('/api/profile', profile)
 app.route('/api/galleries', galleries)
+app.route('/api/media', media)
+app.route('/api/client', client)
 
 app.notFound((c) => {
   return c.json({
