@@ -5,6 +5,8 @@ import { authMiddleware } from "../../middleware/auth";
 import { createUserSupabase } from "../../lib/supabase";
 import { successResponse, errorResponse } from "../../utils/response";
 import { hashPin } from "../../utils/pin";
+import { checkGalleryQuota } from "../../services/gallery-quota";
+import { AppError } from "../../utils/app-error";
 
 const galleries = new Hono<AppEnv>();
 
@@ -78,6 +80,18 @@ galleries.post("/", async (c) => {
   const shareTokenHash = await hashToken(shareToken);
 
   const supabase = createUserSupabase(c.env, c.get("accessToken"));
+
+  const userId = c.get("userId");
+
+  try {
+    await checkGalleryQuota(supabase, userId);
+  } catch (error) {
+    if (error instanceof AppError) {
+      return errorResponse(c, error.code, error.message, error.statusCode);
+    }
+
+    throw error;
+  }
 
   const { data, error } = await supabase
     .from("galleries")
@@ -228,6 +242,42 @@ galleries.patch("/:id", async (c) => {
   updates.updated_at = new Date().toISOString();
 
   const supabase = createUserSupabase(c.env, c.get("accessToken"));
+
+  const userId = c.get("userId");
+
+  // Get the current gallery status
+  const { data: existingGallery, error: fetchError } = await supabase
+    .from("galleries")
+    .select("id, status")
+    .eq("id", id.data)
+    .eq("photographer_id", userId)
+    .maybeSingle();
+
+  if (fetchError) {
+    return errorResponse(
+      c,
+      "GALLERY_FETCH_FAILED",
+      "Unable to fetch gallery",
+      500,
+    );
+  }
+
+  if (!existingGallery) {
+    return errorResponse(c, "GALLERY_NOT_FOUND", "Gallery not found", 404);
+  }
+
+  // Check quota only when activating a draft or archived gallery
+  if (input.status === "active" && existingGallery.status !== "active") {
+    try {
+      await checkGalleryQuota(supabase, userId, id.data);
+    } catch (error) {
+      if (error instanceof AppError) {
+        return errorResponse(c, error.code, error.message, error.statusCode);
+      }
+
+      throw error;
+    }
+  }
 
   const { data, error } = await supabase
     .from("galleries")

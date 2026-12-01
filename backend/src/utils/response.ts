@@ -21,7 +21,7 @@ export function errorResponse(
   c: Context,
   code: string,
   message: string,
-  status: 400 | 401 | 403 | 404 | 409 | 410 | 422 | 429 | 500 | 503 = 400
+  statusCode?: 400 | 401 | 403 | 404 | 409 | 410 | 413 | 422 | 429 | 500 | 503
 ) {
   return c.json(
     {
@@ -31,6 +31,6 @@ export function errorResponse(
         message,
       },
     },
-    status
+    statusCode
   )
 }

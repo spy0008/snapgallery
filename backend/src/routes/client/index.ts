@@ -10,6 +10,8 @@ import {
 } from "../../utils/client-security";
 import { requireClientSession } from "../../middleware/client-session";
 import interactions from "./interactions";
+import { createZipStream } from "../../services/zip";
+import { createUniqueZipNames } from "../../services/zip";
 
 const client = new Hono<AppEnv>();
 
@@ -408,6 +410,176 @@ client.get("/galleries/:galleryId/media", requireClientSession, async (c) => {
     "Gallery media retrieved successfully",
   );
 });
+
+// POST /api/client/galleries/:galleryId/download-zip
+client.post(
+  "/galleries/:galleryId/download-zip",
+  requireClientSession,
+  async (c) => {
+    const galleryId = z.string().uuid().safeParse(c.req.param("galleryId"));
+
+    if (!galleryId.success) {
+      return errorResponse(c, "INVALID_GALLERY_ID", "Invalid gallery ID", 400);
+    }
+
+    const body = await c.req.json().catch(() => null);
+
+    const validation = z
+      .object({
+        mediaIds: z.array(z.string().uuid()).min(1).max(50),
+      })
+      .safeParse(body);
+
+    if (!validation.success) {
+      return errorResponse(
+        c,
+        "INVALID_MEDIA_IDS",
+        "Select between 1 and 50 valid files",
+        422,
+      );
+    }
+
+    const mediaIds = [...new Set(validation.data.mediaIds)];
+
+    if (mediaIds.length !== validation.data.mediaIds.length) {
+      return errorResponse(
+        c,
+        "DUPLICATE_MEDIA_IDS",
+        "Duplicate media IDs are not allowed",
+        422,
+      );
+    }
+
+    const sessionGalleryId = c.get("clientGalleryId");
+
+    if (sessionGalleryId !== galleryId.data) {
+      return errorResponse(
+        c,
+        "GALLERY_ACCESS_DENIED",
+        "You do not have access to this gallery",
+        403,
+      );
+    }
+
+    const supabase = createAdminSupabase(c.env);
+
+    // 1. Verify gallery access and download permission
+    const { data: gallery, error: galleryError } = await supabase
+      .from("galleries")
+      .select("id, status, expires_at, allow_downloads")
+      .eq("id", galleryId.data)
+      .maybeSingle();
+
+    if (galleryError || !gallery) {
+      return errorResponse(c, "GALLERY_NOT_FOUND", "Gallery not found", 404);
+    }
+
+    if (
+      gallery.status !== "active" ||
+      (gallery.expires_at &&
+        new Date(gallery.expires_at).getTime() <= Date.now())
+    ) {
+      return errorResponse(
+        c,
+        "GALLERY_EXPIRED",
+        "This gallery is no longer available",
+        410,
+      );
+    }
+
+    if (!gallery.allow_downloads) {
+      return errorResponse(
+        c,
+        "DOWNLOADS_DISABLED",
+        "Downloads are disabled for this gallery",
+        403,
+      );
+    }
+
+    // 2. Retrieve selected media belonging to this gallery
+    const { data: mediaRecords, error: mediaError } = await supabase
+      .from("media")
+      .select("id, original_filename, storage_path, size_bytes")
+      .eq("gallery_id", galleryId.data)
+      .eq("status", "ready")
+      .in("id", mediaIds);
+
+    if (mediaError) {
+      return errorResponse(
+        c,
+        "MEDIA_FETCH_FAILED",
+        "Unable to retrieve selected files",
+        500,
+      );
+    }
+
+    if (!mediaRecords || mediaRecords.length !== mediaIds.length) {
+      return errorResponse(
+        c,
+        "MEDIA_NOT_FOUND",
+        "One or more selected files are unavailable",
+        404,
+      );
+    }
+
+    // 3. Enforce 500 MB uncompressed size limit
+    const MAX_ZIP_SIZE = 500 * 1024 * 1024;
+
+    const totalSize = mediaRecords.reduce(
+      (total, item) => total + Number(item.size_bytes),
+      0,
+    );
+
+    if (totalSize > MAX_ZIP_SIZE) {
+      return errorResponse(
+        c,
+        "ZIP_SIZE_LIMIT_EXCEEDED",
+        "Selected files exceed the 500 MB ZIP limit",
+        413,
+      );
+    }
+
+    // 4. Generate temporary signed URLs
+    const uniqueNames = createUniqueZipNames(
+      mediaRecords.map((item) => item.original_filename),
+    );
+
+    const zipFiles = [];
+
+    for (const [index, item] of mediaRecords.entries()) {
+      const { data, error } = await supabase.storage
+        .from("snapgallery-media")
+        .createSignedUrl(item.storage_path, 300);
+
+      if (error || !data?.signedUrl) {
+        return errorResponse(
+          c,
+          "SIGNED_URL_FAILED",
+          "Unable to prepare selected files",
+          500,
+        );
+      }
+
+      zipFiles.push({
+        name: uniqueNames[index],
+        url: data.signedUrl,
+      });
+    }
+
+    // 5. Generate ZIP stream
+    const zipStream = createZipStream(zipFiles);
+
+    return new Response(zipStream, {
+      status: 200,
+      headers: {
+        "Content-Type": "application/zip",
+        "Content-Disposition":
+          'attachment; filename="snapgallery-download.zip"',
+        "Cache-Control": "no-store",
+      },
+    });
+  },
+);
 
 client.route("/", interactions);
 

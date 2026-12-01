@@ -4,6 +4,9 @@ import type { AppEnv } from "../../types/env";
 import { authMiddleware } from "../../middleware/auth";
 import { createUserSupabase } from "../../lib/supabase";
 import { successResponse, errorResponse } from "../../utils/response";
+import { validateFileSignature } from "../../utils/file-validation";
+import { checkStorageQuota } from "../../services/storage-quota";
+import { AppError } from "../../utils/app-error";
 
 const media = new Hono<AppEnv>();
 
@@ -14,6 +17,7 @@ const BUCKET_NAME = "snapgallery-media";
 // Initial upload limit: 50 MB per file.
 // Keep this at or below your Supabase bucket's configured limit.
 const MAX_FILE_SIZE = 50 * 1024 * 1024;
+const MAX_BULK_FILES = 10;
 
 const allowedMimeTypes: Record<
   string,
@@ -34,6 +38,10 @@ const allowedMimeTypes: Record<
 
 const updateMediaSchema = z.object({
   originalFilename: z.string().trim().min(1).max(255).optional(),
+});
+
+const bulkUploadSchema = z.object({
+  galleryId: z.string().uuid(),
 });
 
 const galleryIdSchema = z.string().uuid();
@@ -102,6 +110,20 @@ media.post("/upload", async (c) => {
     );
   }
 
+  const isValidSignature = await validateFileSignature(
+    file,
+    fileConfig.mediaType,
+  );
+
+  if (!isValidSignature) {
+    return errorResponse(
+      c,
+      "INVALID_FILE_CONTENT",
+      "The file content does not match its declared format",
+      422,
+    );
+  }
+
   // 3. Get authenticated user and Supabase client
   const userId = c.get("userId");
 
@@ -142,6 +164,8 @@ media.post("/upload", async (c) => {
   const originalFilename =
     file.name.split(/[\\/]/).pop()?.slice(0, 255) ||
     `upload.${fileConfig.extension}`;
+
+  const quota = await checkStorageQuota(supabase, userId, file.size);
 
   // 6. Upload original file to private Supabase Storage
   const { error: uploadError } = await supabase.storage
@@ -426,7 +450,7 @@ media.delete("/:id", async (c) => {
 });
 
 // PATCH /api/media/:id — update media metadata
-media.patch("/:id", authMiddleware, async (c) => {
+media.patch("/:id", async (c) => {
   const mediaId = c.req.param("id");
   const validation = updateMediaSchema.safeParse(
     await c.req.json().catch(() => null),
@@ -466,7 +490,7 @@ media.patch("/:id", authMiddleware, async (c) => {
 });
 
 // GET /api/media/:id — get individual media details
-media.get("/:id", authMiddleware, async (c) => {
+media.get("/:id", async (c) => {
   const mediaId = c.req.param("id");
   const supabase = createUserSupabase(c.env, c.get("accessToken"));
 
@@ -493,6 +517,187 @@ media.get("/:id", authMiddleware, async (c) => {
   }
 
   return successResponse(c, data, "Media retrieved successfully");
+});
+
+// POST /api/media/bulk-upload
+media.post("/bulk-upload", async (c) => {
+  const body = await c.req.parseBody({ all: true });
+
+  const validation = bulkUploadSchema.safeParse({
+    galleryId: body.galleryId,
+  });
+
+  if (!validation.success) {
+    return errorResponse(c, "INVALID_REQUEST", "Invalid gallery ID", 422);
+  }
+
+  const files = Array.isArray(body.files)
+    ? body.files
+    : body.files
+      ? [body.files]
+      : [];
+
+  if (files.length === 0) {
+    return errorResponse(c, "NO_FILES", "Please select files to upload", 422);
+  }
+
+  if (files.length > MAX_BULK_FILES) {
+    return errorResponse(
+      c,
+      "TOO_MANY_FILES",
+      `You can upload a maximum of ${MAX_BULK_FILES} files per request`,
+      422,
+    );
+  }
+
+  const supabase = createUserSupabase(c.env, c.get("accessToken"));
+  const userId = c.get("userId");
+  const galleryId = validation.data.galleryId;
+
+  const { data: gallery, error: galleryError } = await supabase
+    .from("galleries")
+    .select("id")
+    .eq("id", galleryId)
+    .eq("photographer_id", userId)
+    .maybeSingle();
+
+  if (galleryError || !gallery) {
+    return errorResponse(c, "GALLERY_NOT_FOUND", "Gallery not found", 404);
+  }
+
+  const results = [];
+
+  for (const file of files) {
+    if (!(file instanceof File)) {
+      results.push({
+        filename: "unknown",
+        success: false,
+        error: "INVALID_FILE",
+      });
+      continue;
+    }
+
+    if (file.size === 0 || file.size > MAX_FILE_SIZE) {
+      results.push({
+        filename: file.name,
+        success: false,
+        error: "INVALID_FILE_SIZE",
+      });
+      continue;
+    }
+
+    const mimeType = file.type.toLowerCase();
+    const fileConfig = allowedMimeTypes[mimeType];
+
+    if (!fileConfig) {
+      results.push({
+        filename: file.name,
+        success: false,
+        error: "UNSUPPORTED_FILE_TYPE",
+      });
+      continue;
+    }
+
+    const isValidSignature = await validateFileSignature(
+      file,
+      fileConfig.mediaType,
+    );
+
+    if (!isValidSignature) {
+      results.push({
+        filename: file.name,
+        success: false,
+        error: "INVALID_FILE_CONTENT",
+      });
+      continue;
+    }
+
+    const fileId = crypto.randomUUID();
+    const extension = fileConfig.extension;
+
+    const storagePath = `${userId}/${galleryId}/${fileId}.${extension}`;
+
+    const originalFilename =
+      file.name.split(/[\\/]/).pop()?.slice(0, 255) || `upload.${extension}`;
+
+    try {
+      await checkStorageQuota(supabase, userId, file.size);
+    } catch (error) {
+      if (error instanceof AppError) {
+        results.push({
+          filename: file.name,
+          success: false,
+          error: error.code,
+        });
+        continue;
+      }
+
+      throw error;
+    }
+
+    const { error: uploadError } = await supabase.storage
+      .from(BUCKET_NAME)
+      .upload(storagePath, file, {
+        contentType: mimeType,
+        upsert: false,
+      });
+
+    if (uploadError) {
+      results.push({
+        filename: file.name,
+        success: false,
+        error: "STORAGE_UPLOAD_FAILED",
+      });
+      continue;
+    }
+
+    const { data: mediaRecord, error: dbError } = await supabase
+      .from("media")
+      .insert({
+        id: fileId,
+        gallery_id: galleryId,
+        photographer_id: userId,
+        original_filename: originalFilename,
+        storage_path: storagePath,
+        mime_type: mimeType,
+        media_type: fileConfig.mediaType,
+        size_bytes: file.size,
+        status: "ready",
+      })
+      .select("id, original_filename, media_type, size_bytes, status")
+      .single();
+
+    if (dbError || !mediaRecord) {
+      await supabase.storage.from(BUCKET_NAME).remove([storagePath]);
+
+      results.push({
+        filename: file.name,
+        success: false,
+        error: "DATABASE_INSERT_FAILED",
+      });
+      continue;
+    }
+
+    results.push({
+      filename: file.name,
+      success: true,
+      media: mediaRecord,
+    });
+  }
+
+  const successful = results.filter((item) => item.success).length;
+  const failed = results.length - successful;
+
+  return successResponse(
+    c,
+    {
+      total: files.length,
+      successful,
+      failed,
+      results,
+    },
+    "Bulk upload processed",
+  );
 });
 
 export default media;
