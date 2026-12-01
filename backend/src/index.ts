@@ -9,6 +9,8 @@ import galleries from './routes/galleries'
 import client from './routes/client'
 import media from './routes/media'
 import health from './routes/health'
+import billing from "./routes/billing";
+import polarWebhook from "./routes/webhooks/polar";
 import type { AppEnv } from './types/env'
 import { validateEnv } from './config/env'
 
@@ -55,6 +57,8 @@ app.route('/api/profile', profile)
 app.route('/api/galleries', galleries)
 app.route('/api/media', media)
 app.route('/api/client', client)
+app.route("/api/billing", billing);
+app.route("/api/webhooks/polar", polarWebhook);
 
 app.notFound((c) => {
   return c.json({
