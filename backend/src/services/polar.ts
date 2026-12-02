@@ -1,4 +1,3 @@
-
 import type { Bindings } from "../types/env";
 
 type PolarCheckoutInput = {
@@ -44,7 +43,11 @@ export async function createPolarCheckout(
   if (!response.ok) {
     const errorText = await response.text();
 
-    console.error("Polar checkout creation failed:", response.status, errorText);
+    console.error(
+      "Polar checkout creation failed:",
+      response.status,
+      errorText,
+    );
 
     throw new Error("Unable to create Polar checkout session");
   }
@@ -56,4 +59,39 @@ export async function createPolarCheckout(
   }
 
   return data;
+}
+
+export async function createPolarCustomerPortalSession(
+  env: Bindings,
+  customerId: string,
+) {
+  const response = await fetch(`${env.POLAR_API_URL}/customer-sessions/`, {
+    method: "POST",
+    headers: {
+      Authorization: `Bearer ${env.POLAR_ACCESS_TOKEN}`,
+      "Content-Type": "application/json",
+      Accept: "application/json",
+    },
+    body: JSON.stringify({
+      customer_id: customerId,
+      return_url: `${env.FRONTEND_URL}/settings/billing`,
+    }),
+  });
+
+  const result = (await response.json()) as {
+    customer_portal_url?: string;
+    expires_at?: string;
+    detail?: unknown;
+  };
+
+  if (!response.ok || !result.customer_portal_url) {
+    throw new Error(
+      `Polar customer portal error (${response.status}): ${JSON.stringify(result.detail ?? result)}`,
+    );
+  }
+
+  return {
+    url: result.customer_portal_url,
+    expiresAt: result.expires_at,
+  };
 }

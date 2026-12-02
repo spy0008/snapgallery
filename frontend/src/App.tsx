@@ -1,23 +1,25 @@
 
-import { Navigate, Route, Routes } from 'react-router-dom'
+import { Navigate, Route, Routes } from 'react-router-dom';
 
-import Login from './pages/auth/Login'
-import Register from './pages/auth/Register'
-import ForgotPassword from './pages/auth/ForgotPassword'
-import ResetPassword from './pages/auth/ResetPassword'
-import Dashboard from './pages/Dashboard'
+import { useAuth } from './contexts/AuthContext';
+import ProtectedRoute from './components/auth/ProtectedRoute';
 
-import ProtectedRoute from './components/auth/ProtectedRoute'
-import { useAuth } from './contexts/AuthContext'
+import Login from './pages/auth/Login';
+import Register from './pages/auth/Register';
+import ForgotPassword from './pages/auth/ForgotPassword';
+import ResetPassword from './pages/auth/ResetPassword';
+import Dashboard from './pages/Dashboard';
+import Galleries from './pages/Galleries';
+import GalleryDetails from './pages/GalleryDetails';
 
 function HomeRedirect() {
-  const { user, loading } = useAuth()
+  const { user, loading } = useAuth();
 
   if (loading) {
-    return <div className="p-10 text-center">Loading...</div>
+    return <div className="p-6">Loading...</div>;
   }
 
-  return <Navigate to={user ? '/dashboard' : '/login'} replace />
+  return <Navigate to={user ? '/dashboard' : '/login'} replace />;
 }
 
 export default function App() {
@@ -32,9 +34,11 @@ export default function App() {
 
       <Route element={<ProtectedRoute />}>
         <Route path="/dashboard" element={<Dashboard />} />
+        <Route path="/galleries" element={<Galleries />} />
+        <Route path="/galleries/:id" element={<GalleryDetails />} />
       </Route>
 
       <Route path="*" element={<Navigate to="/" replace />} />
     </Routes>
-  )
+  );
 }

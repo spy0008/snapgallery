@@ -1,10 +1,11 @@
-
 import { Hono } from "hono";
 import { z } from "zod";
 
 import type { AppEnv } from "../../types/env";
 import { authMiddleware } from "../../middleware/auth";
 import { createPolarCheckout } from "../../services/polar";
+import { createAdminSupabase } from "../../lib/supabase";
+import { createPolarCustomerPortalSession } from "../../services/polar";
 
 const billing = new Hono<AppEnv>();
 
@@ -70,6 +71,58 @@ billing.post("/checkout", async (c) => {
         success: false,
         message: "Unable to create checkout session. Please try again.",
       },
+      502,
+    );
+  }
+});
+
+billing.post("/portal", async (c) => {
+  const user = c.get("user");
+
+  const supabase = createAdminSupabase(c.env);
+
+  const { data: account, error } = await supabase
+    .from("photographer_accounts")
+    .select("polar_customer_id")
+    .eq("user_id", user.id)
+    .maybeSingle();
+
+  if (error) {
+    return c.json(
+      { success: false, message: "Unable to fetch billing account." },
+      500,
+    );
+  }
+
+  if (!account?.polar_customer_id) {
+    return c.json(
+      {
+        success: false,
+        message:
+          "No Polar customer found. Please subscribe to a paid plan first.",
+      },
+      409,
+    );
+  }
+
+  try {
+    const session = await createPolarCustomerPortalSession(
+      c.env,
+      account.polar_customer_id,
+    );
+
+    return c.json({
+      success: true,
+      data: {
+        portalUrl: session.url,
+        expiresAt: session.expiresAt,
+      },
+    });
+  } catch (error) {
+    console.error("Polar portal error:", error);
+
+    return c.json(
+      { success: false, message: "Unable to create customer portal session." },
       502,
     );
   }

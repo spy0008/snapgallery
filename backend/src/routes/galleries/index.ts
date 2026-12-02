@@ -314,18 +314,126 @@ galleries.delete("/:id", async (c) => {
   }
 
   const supabase = createUserSupabase(c.env, c.get("accessToken"));
+  const userId = c.get("userId");
 
-  const { data, error } = await supabase
+  // 1. Verify gallery ownership and retrieve its cover image path.
+  const { data: gallery, error: galleryError } = await supabase
+    .from("galleries")
+    .select("id, cover_image_path")
+    .eq("id", id.data)
+    .eq("photographer_id", userId)
+    .maybeSingle();
+
+  if (galleryError) {
+    console.error("Gallery lookup before deletion failed:", galleryError);
+
+    return errorResponse(
+      c,
+      "GALLERY_FETCH_FAILED",
+      "Unable to retrieve gallery",
+      500,
+    );
+  }
+
+  if (!gallery) {
+    return errorResponse(c, "GALLERY_NOT_FOUND", "Gallery not found", 404);
+  }
+
+  // 2. Retrieve all media belonging to this gallery.
+  const { data: media, error: mediaError } = await supabase
+    .from("media")
+    .select("id, storage_path")
+    .eq("gallery_id", gallery.id)
+    .eq("photographer_id", userId);
+
+  if (mediaError) {
+    console.error("Gallery media lookup failed:", mediaError);
+
+    return errorResponse(
+      c,
+      "MEDIA_LOOKUP_FAILED",
+      "Unable to retrieve gallery media",
+      500,
+    );
+  }
+
+  // 3. Collect unique storage paths.
+  const storagePaths = new Set<string>(
+    (media ?? []).map((item) => item.storage_path),
+  );
+
+  // Include the cover image only if it belongs to this gallery's folder.
+  const expectedFolder = `${userId}/${gallery.id}/`;
+
+  if (
+    gallery.cover_image_path &&
+    gallery.cover_image_path.startsWith(expectedFolder)
+  ) {
+    storagePaths.add(gallery.cover_image_path);
+  }
+
+  const paths = Array.from(storagePaths);
+
+  // 4. Remove stored files in batches.
+  // Do not delete database records if Storage cleanup fails.
+  for (let i = 0; i < paths.length; i += 100) {
+    const batch = paths.slice(i, i + 100);
+
+    const { error: storageError } = await supabase.storage
+      .from("snapgallery-media")
+      .remove(batch);
+
+    if (storageError) {
+      console.error("Gallery Storage cleanup failed:", storageError);
+
+      return errorResponse(
+        c,
+        "GALLERY_STORAGE_DELETE_FAILED",
+        "Unable to delete gallery files. Please try again.",
+        500,
+      );
+    }
+  }
+
+  // 5. Delete media database records.
+  const { error: deleteMediaError } = await supabase
+    .from("media")
+    .delete()
+    .eq("gallery_id", gallery.id)
+    .eq("photographer_id", userId);
+
+  if (deleteMediaError) {
+    console.error("Gallery media deletion failed:", deleteMediaError);
+
+    return errorResponse(
+      c,
+      "GALLERY_MEDIA_DELETE_FAILED",
+      "Files were removed, but media records could not be deleted. Please contact support.",
+      500,
+    );
+  }
+
+  // 6. Delete the gallery itself.
+  const { data: deletedGallery, error: deleteGalleryError } = await supabase
     .from("galleries")
     .delete()
-    .eq("id", id.data)
-    .eq("photographer_id", c.get("userId"))
+    .eq("id", gallery.id)
+    .eq("photographer_id", userId)
     .select("id")
     .maybeSingle();
 
-  if (error) {
-    console.error("Gallery deletion failed:", error);
+  if (deleteGalleryError) {
+    console.error("Gallery deletion failed:", deleteGalleryError);
 
+    return errorResponse(
+      c,
+      "GALLERY_DELETE_FAILED",
+      "Media was removed, but the gallery could not be deleted. Please contact support.",
+      500,
+    );
+  }
+
+  if (!deletedGallery) {
     return errorResponse(
       c,
       "GALLERY_DELETE_FAILED",
@@ -334,11 +442,11 @@ galleries.delete("/:id", async (c) => {
     );
   }
 
-  if (!data) {
-    return errorResponse(c, "GALLERY_NOT_FOUND", "Gallery not found", 404);
-  }
-
-  return successResponse(c, { id: data.id }, "Gallery deleted successfully");
+  return successResponse(
+    c,
+    { id: deletedGallery.id },
+    "Gallery and its media deleted successfully",
+  );
 });
 
 // ============================================
