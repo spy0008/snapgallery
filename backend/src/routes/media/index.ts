@@ -700,4 +700,73 @@ media.post("/bulk-upload", async (c) => {
   );
 });
 
+// GET /api/media/:id/preview
+// Generate a temporary URL for private media preview.
+
+media.get("/:id/preview", async (c) => {
+  const mediaId = z.string().uuid().safeParse(c.req.param("id"));
+
+  if (!mediaId.success) {
+    return errorResponse(c, "INVALID_MEDIA_ID", "Invalid media ID", 400);
+  }
+
+  const userId = c.get("userId");
+  const supabase = createUserSupabase(c.env, c.get("accessToken"));
+
+  const { data: mediaRecord, error } = await supabase
+    .from("media")
+    .select("id, storage_path, status, mime_type, media_type")
+    .eq("id", mediaId.data)
+    .eq("photographer_id", userId)
+    .maybeSingle();
+
+  if (error) {
+    return errorResponse(
+      c,
+      "MEDIA_FETCH_FAILED",
+      "Unable to retrieve media",
+      500,
+    );
+  }
+
+  if (!mediaRecord) {
+    return errorResponse(c, "MEDIA_NOT_FOUND", "Media not found", 404);
+  }
+
+  if (mediaRecord.status !== "ready") {
+    return errorResponse(
+      c,
+      "MEDIA_NOT_READY",
+      "This file is not ready for preview",
+      422,
+    );
+  }
+
+  const { data: signedData, error: signedError } = await supabase.storage
+    .from(BUCKET_NAME)
+    .createSignedUrl(mediaRecord.storage_path, 300);
+
+  if (signedError || !signedData) {
+    console.error("Preview URL generation failed:", signedError);
+
+    return errorResponse(
+      c,
+      "PREVIEW_URL_FAILED",
+      "Unable to generate preview link",
+      500,
+    );
+  }
+
+  return successResponse(
+    c,
+    {
+      previewUrl: signedData.signedUrl,
+      mimeType: mediaRecord.mime_type,
+      mediaType: mediaRecord.media_type,
+      expiresIn: 300,
+    },
+    "Temporary preview link generated successfully",
+  );
+});
+
 export default media;

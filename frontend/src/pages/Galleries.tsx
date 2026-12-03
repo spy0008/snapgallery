@@ -6,7 +6,10 @@ import {
   useCreateGallery,
   useDeleteGallery,
 } from '../features/galleries/galleries.hooks';
-import type { CreateGalleryInput, GalleryStatus } from '../features/galleries/galleries.api';
+import type {
+  CreateGalleryInput,
+  GalleryStatus,
+} from '../features/galleries/galleries.api';
 
 const PAGE_SIZE = 12;
 
@@ -23,6 +26,8 @@ export default function Galleries() {
   const [description, setDescription] = useState('');
   const [allowDownloads, setAllowDownloads] = useState(true);
   const [expiresAt, setExpiresAt] = useState('');
+  const [createdShareLink, setCreatedShareLink] = useState('');
+  const [copied, setCopied] = useState(false);
 
   const { data, isLoading, isError, error } = useGalleries(
     PAGE_SIZE,
@@ -37,6 +42,8 @@ export default function Galleries() {
 
   async function handleCreate(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
+    setCreatedShareLink('');
+    setCopied(false);
 
     const input: CreateGalleryInput = {
       title: title.trim(),
@@ -48,8 +55,11 @@ export default function Galleries() {
     };
 
     try {
-      await createMutation.mutateAsync(input);
+      const result = await createMutation.mutateAsync(input);
 
+      const shareLink = `${window.location.origin}/g/${result.shareToken}`;
+
+      setCreatedShareLink(shareLink);
       setTitle('');
       setDescription('');
       setAllowDownloads(true);
@@ -57,7 +67,18 @@ export default function Galleries() {
       setShowForm(false);
       setOffset(0);
     } catch {
-      // Mutation error is displayed below the form.
+      // Mutation error is displayed below.
+    }
+  }
+
+  async function handleCopyLink() {
+    if (!createdShareLink) return;
+
+    try {
+      await navigator.clipboard.writeText(createdShareLink);
+      setCopied(true);
+    } catch {
+      setCopied(false);
     }
   }
 
@@ -75,25 +96,19 @@ export default function Galleries() {
         setOffset(Math.max(0, offset - PAGE_SIZE));
       }
     } catch {
-      // Mutation error is displayed below the gallery list.
+      // Error is displayed below.
     }
   }
 
   if (isLoading) {
-    return (
-      <div className="p-6 text-gray-500">
-        Loading galleries...
-      </div>
-    );
+    return <div className="p-6 text-gray-500">Loading galleries...</div>;
   }
 
   if (isError) {
     return (
       <div className="p-6">
         <p className="text-red-600">
-          {error instanceof Error
-            ? error.message
-            : 'Failed to load galleries.'}
+          {error instanceof Error ? error.message : 'Failed to load galleries.'}
         </p>
       </div>
     );
@@ -103,9 +118,7 @@ export default function Galleries() {
     <main className="mx-auto max-w-7xl space-y-6 p-4 sm:p-6">
       <div className="flex flex-col justify-between gap-4 sm:flex-row sm:items-center">
         <div>
-          <h1 className="text-2xl font-bold text-gray-900">
-            Galleries
-          </h1>
+          <h1 className="text-2xl font-bold text-gray-900">Galleries</h1>
           <p className="mt-1 text-sm text-gray-500">
             Create and manage your client galleries.
           </p>
@@ -119,6 +132,46 @@ export default function Galleries() {
           {showForm ? 'Close form' : 'Create gallery'}
         </button>
       </div>
+
+      {/* Newly created gallery share link */}
+      {createdShareLink && (
+        <section className="space-y-3 rounded-xl border border-green-200 bg-green-50 p-5">
+          <div>
+            <h2 className="font-semibold text-green-900">
+              Gallery created successfully!
+            </h2>
+            <p className="mt-1 text-sm text-green-800">
+              Save this link. The original share token is only shown once.
+            </p>
+          </div>
+
+          <div className="flex flex-col gap-2 sm:flex-row">
+            <input
+              readOnly
+              value={createdShareLink}
+              className="min-w-0 flex-1 rounded-lg border border-green-200 bg-white px-3 py-2 text-sm text-gray-700"
+              onFocus={(event) => event.target.select()}
+            />
+
+            <button
+              type="button"
+              onClick={handleCopyLink}
+              className="rounded-lg bg-green-700 px-5 py-2 text-sm font-medium text-white hover:bg-green-800"
+            >
+              {copied ? 'Copied!' : 'Copy link'}
+            </button>
+          </div>
+
+          <a
+            href={createdShareLink}
+            target="_blank"
+            rel="noopener noreferrer"
+            className="inline-block text-sm font-medium text-green-800 underline"
+          >
+            Open client gallery
+          </a>
+        </section>
+      )}
 
       {showForm && (
         <form
@@ -207,11 +260,9 @@ export default function Galleries() {
         </p>
       )}
 
-      <div className="flex items-center justify-between">
-        <p className="text-sm text-gray-500">
-          {total} {total === 1 ? 'gallery' : 'galleries'}
-        </p>
-      </div>
+      <p className="text-sm text-gray-500">
+        {total} {total === 1 ? 'gallery' : 'galleries'}
+      </p>
 
       {galleries.length === 0 ? (
         <div className="rounded-xl border border-dashed border-gray-300 bg-white px-6 py-16 text-center">

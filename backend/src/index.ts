@@ -10,6 +10,7 @@ import media from "./routes/media";
 import health from "./routes/health";
 import billing from "./routes/billing";
 import polarWebhook from "./routes/webhooks/polar";
+import photographerFeedback from "./routes/photographer-feedback";
 import type { AppEnv } from "./types/env";
 import { validateEnv } from "./config/env";
 
@@ -67,6 +68,7 @@ app.route("/api/media", media);
 app.route("/api/client", client);
 app.route("/api/billing", billing);
 app.route("/api/webhooks/polar", polarWebhook);
+app.route("/api/photographer-feedback", photographerFeedback);
 
 app.notFound((c) => {
   return c.json(
